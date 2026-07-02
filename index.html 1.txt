@@ -1,0 +1,454 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  CheckCircle2, Circle, ChevronRight, Copy, Download, Sparkles,
+  Globe, MapPin, RefreshCw, Edit3, Loader2, Video, Image as ImageIcon,
+  FileText, LayoutTemplate, Trash2, Check, AlertCircle, MessageSquare
+} from 'lucide-react';
+
+const GlobalStyles = () => (
+  <style dangerouslySetInnerHTML={{__html: `
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+    
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #f8fafc;
+    }
+    
+    h1, h2, h3, h4, h5, h6 {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+    }
+
+    @keyframes blob {
+      0% { transform: translate(0px, 0px) scale(1); }
+      33% { transform: translate(30px, -50px) scale(1.1); }
+      66% { transform: translate(-20px, 20px) scale(0.9); }
+      100% { transform: translate(0px, 0px) scale(1); }
+    }
+    
+    .animate-blob {
+      animation: blob 7s infinite;
+    }
+    
+    .animation-delay-2000 { animation-delay: 2s; }
+    .animation-delay-4000 { animation-delay: 4s; }
+    
+    ::-webkit-scrollbar { width: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  `}} />
+);
+
+const apiKey = ""; // API Key will be automatically injected by Canvas
+const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+const fetchWithRetry = async (url, options, retries = 3, delay = 1000) => {
+  for (let i = 0; i < retries; i++) {
+    try {
+      const response = await fetch(url, options);
+      if (!response.ok) {
+        if (response.status === 429) {
+          throw new Error(`Rate limit reached. Retrying...`);
+        }
+        const errorData = await response.json();
+        throw new Error(errorData.error?.message || `HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (e) {
+      if (i === retries - 1) throw e;
+      await new Promise(res => setTimeout(res, delay * Math.pow(2, i)));
+    }
+  }
+};
+
+const callGemini = async (prompt, systemInstruction = "", schema = null) => {
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    systemInstruction: { parts: [{ text: systemInstruction }] }
+  };
+
+  if (schema) {
+    payload.generationConfig = {
+      responseMimeType: "application/json",
+      responseSchema: schema
+    };
+  }
+
+  const response = await fetchWithRetry(apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  if (response.candidates && response.candidates.length > 0) {
+    let text = response.candidates[0].content.parts[0].text;
+    if (schema) {
+      try {
+        text = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+        return JSON.parse(text);
+      } catch (e) {
+        console.error("Failed to parse JSON:", text);
+        throw new Error("Gagal mengurai respons AI.");
+      }
+    }
+    return text;
+  }
+  throw new Error("Tidak ada respons dari AI.");
+};
+
+export default function App() {
+  // State
+  const [currentStep, setCurrentStep] = useState(1);
+  const [audience, setAudience] = useState(null); // 'id' | 'global'
+  const [topicTheme, setTopicTheme] = useState("");
+  const [topics, setTopics] = useState([]);
+  const [selectedTopic, setSelectedTopic] = useState(null);
+  const [duration, setDuration] = useState(60);
+  const [script, setScript] = useState("");
+  const [scenes, setScenes] = useState([]);
+  
+  // UI State
+  const [loading, setLoading] = useState(false);
+  const [loadingText, setLoadingText] = useState("");
+  const [toast, setToast] = useState(null);
+
+  const mainContentRef = useRef(null);
+
+  // Auto-save & load draft
+  useEffect(() => {
+    const saved = localStorage.getItem('danaSantuyDraft');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed.currentStep) setCurrentStep(parsed.currentStep);
+        if (parsed.audience) setAudience(parsed.audience);
+        if (parsed.topicTheme) setTopicTheme(parsed.topicTheme);
+        if (parsed.topics) setTopics(parsed.topics);
+        if (parsed.selectedTopic) setSelectedTopic(parsed.selectedTopic);
+        if (parsed.duration) setDuration(parsed.duration);
+        if (parsed.script) setScript(parsed.script);
+        if (parsed.scenes) setScenes(parsed.scenes);
+      } catch (e) { console.error("Error loading draft", e); }
+    }
+  }, []);
+
+  useEffect(() => {
+    const draft = { currentStep, audience, topicTheme, topics, selectedTopic, duration, script, scenes };
+    localStorage.setItem('danaSantuyDraft', JSON.stringify(draft));
+    // Scroll to top when step changes
+    if (mainContentRef.current) mainContentRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [currentStep, audience, topicTheme, topics, selectedTopic, duration, script, scenes]);
+
+  const resetDraft = () => {
+    if (window.confirm("Apakah Anda yakin ingin menghapus semua progress dan memulai ulang?")) {
+      localStorage.removeItem('danaSantuyDraft');
+      setCurrentStep(1); setAudience(null); setTopicTheme(""); setTopics([]);
+      setSelectedTopic(null); setDuration(60); setScript(""); setScenes([]);
+      showToast("Draft berhasil dihapus", "success");
+    }
+  };
+
+  const showToast = (message, type = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  const fallbackCopy = (text) => {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.left = "-9999px"; // Hindari scroll ke bawah tiba-tiba
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    try {
+      document.execCommand('copy');
+      showToast('Berhasil disalin!');
+    } catch (error) {
+      showToast('Gagal menyalin. Silakan salin manual.', 'error');
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  };
+
+  const copyToClipboard = async (text) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        showToast('Berhasil disalin!');
+      } else {
+        fallbackCopy(text);
+      }
+    } catch (error) {
+      fallbackCopy(text);
+    }
+  };
+
+  const downloadTxt = (content, filename) => {
+    const element = document.createElement("a");
+    const file = new Blob([content], { type: 'text/plain' });
+    element.href = URL.createObjectURL(file);
+    element.download = filename;
+    document.body.appendChild(element);
+    element.click();
+    document.body.removeChild(element);
+    showToast('File berhasil diunduh!');
+  };
+
+  const getAudienceContext = () => {
+    if (audience === 'id') {
+      return `Target Audience: Indonesia (Remaja, Dewasa Muda). Gaya bahasa: Santai, ringan, cepat, mengalir. Gunakan transisi dramatis (contoh: 'Tapi yang lebih aneh...', 'Yang mengejutkan...'). Referensi gaya: Channel Kecebong Tampan. Bahasa output: Indonesia.`;
+    }
+    return `Target Audience: Global. Style: Fast-paced, curiosity driven, escalating information. Use transitions like 'But it gets weirder...', 'Even crazier...'. Reference style: Channel FGtheexplainer. Language output: English.`;
+  };
+
+  const handleGenerateTopics = async () => {
+    setLoading(true);
+    setLoadingText("AI sedang meracik ide viral...");
+    try {
+      const prompt = `Hasilkan 10 ide judul YouTube Shorts yang sangat viral dan memancing rasa penasaran (clickbait tapi edukatif). ${topicTheme ? `Tema spesifik: ${topicTheme}` : 'Tema bebas (Fakta unik, sejarah, misteri, dll).'}
+      ${getAudienceContext()}`;
+      
+      const schema = {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING" },
+            viralScore: { type: "INTEGER" },
+            uniqueness: { type: "INTEGER" }
+          },
+          required: ["title", "viralScore", "uniqueness"]
+        }
+      };
+
+      const systemInstruction = "Anda adalah produser konten YouTube Shorts ahli yang tahu persis judul seperti apa yang mendapatkan CTR tinggi.";
+      const result = await callGemini(prompt, systemInstruction, schema);
+      setTopics(result);
+      setSelectedTopic(null);
+    } catch (error) {
+      showToast(error.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateScript = async () => {
+    setLoading(true);
+    setLoadingText("AI sedang menulis skrip narasi...");
+    try {
+      const prompt = `Buat skrip YouTube Shorts yang sangat menarik.
+      Judul: "${selectedTopic.title}"
+      Durasi target: ${duration} detik.
+      ${getAudienceContext()}
+      
+      PENTING:
+      - Pola Skrip: Hook -> Poin/Fakta 1 -> Poin/Fakta 2 -> Poin/Fakta 3 -> Penutup/Biggest Reveal.
+      - Jangan berikan formatting tambahan seperti [Intro] atau nama speaker, langsung berikan teks narasinya saja secara utuh dalam satu paragraf panjang atau paragraf pendek yang siap dibaca oleh pengisi suara (voiceover).`;
+      
+      const systemInstruction = "Anda adalah penulis naskah YouTube Shorts jenius. Buat naskah yang sangat padat, memikat sejak detik pertama, dan mempertahankan retensi penonton hingga akhir.";
+      const result = await callGemini(prompt, systemInstruction);
+      setScript(result);
+    } catch (error) {
+      showToast(error.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateImagePrompts = async () => {
+    setLoading(true);
+    setLoadingText("Menganalisis skrip & menjalankan Micro Scene Engine...");
+    try {
+      const targetScenes = Math.floor(duration / 4);
+      const minScenes = Math.floor(duration / 5);
+
+      const prompt = `Berdasarkan skrip berikut, bagilah menjadi MINIMAL ${minScenes} hingga ${targetScenes} adegan (scene) yang sangat spesifik.
+      Skrip: "${script}"
+      
+      ATURAN MICRO SCENE ENGINE (WAJIB):
+      - 1 ide/kalimat harus dipecah menjadi 3-8 visual berbeda.
+      - Setiap scene harus memiliki tujuan visual, sudut kamera, dan komposisi yang BERBEDA. Dilarang mengulang visual.
+      
+      ATURAN KAMERA (WAJIB):
+      - Distribusi per 10 scene: 3 Close Up, 2 Medium Shot, 2 Wide Shot, 1 Extreme Close Up, 1 Overhead Shot, 1 POV Shot.
+      - Variasi lain: low angle, high angle, dutch angle, side profile, tracking shot, over shoulder.
+      - DILARANG ADA LEBIH DARI 3 SCENE BERTURUT-TURUT DENGAN SUDUT KAMERA YANG SAMA.
+      - AWALI setiap prompt gambar dengan label kamera, contoh: [CAMERA: EXTREME CLOSE UP].
+
+      ATURAN VISUAL GAYA CHANNEL (WAJIB):
+      - 2D doodle face + realistic body + realistic environment.
+      - Karakter WAJIB memiliki: kepala doodle 2D, outline hitam tebal, mata bulat besar, ekspresi canggung, tubuh realistis, prop realistis.
+      - JANGAN gunakan: anime, pixar, disney, full cartoon, hyper realistic face, 3D animation, chibi. Gaya harus absurd, semi realistis, sinematik.
+
+      ATURAN PROMPT GAMBAR (MINIMAL 150-250 KATA PER PROMPT DALAM BAHASA INGGRIS):
+      Gunakan template deskripsi mendalam ini (kembangkan secara spesifik untuk tiap adegan):
+      "[CAMERA: TYPE] Ultra detailed vertical 9:16 composition featuring a realistic human body with a signature 2D doodle face character. The character is [Action]. Facial expression [Detail]. Body posture [Detail]. Environment [Detail]. Foreground [Detail]. Background [Detail]. Lighting [Detail]. Color palette [Detail]. Atmosphere [Detail]. Photorealistic textures, cinematic lighting, semi realistic cutout style inspired by FGtheexplainer and Kecebong Tampan."`;
+
+      const schema = {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            scene: { type: "STRING" },
+            narrative: { type: "STRING" },
+            duration: { type: "STRING" },
+            prompt: { type: "STRING" }
+          },
+          required: ["scene", "narrative", "duration", "prompt"]
+        }
+      };
+
+      const systemInstruction = "Anda adalah AI Director yang menerjemahkan naskah menjadi arahan visual spesifik untuk AI Image Generators.";
+      const result = await callGemini(prompt, systemInstruction, schema);
+      setScenes(result);
+    } catch (error) {
+      showToast(error.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateVideoPrompts = async () => {
+    setLoading(true);
+    setLoadingText("Menghidupkan gambar dengan Cutout Animation System...");
+    try {
+      const prompt = `Berdasarkan scene dan prompt gambar berikut, buatlah prompt video AI (untuk Runway Gen-2/Pika Labs) dalam BAHASA INGGRIS untuk menggerakkan gambar tersebut.
+
+      ATURAN ANIMASI (CUTOUT ANIMATION SYSTEM):
+      - Low FPS feeling (simulasi 8-12 FPS), limited animation, stiff movement, awkward motion, subtle jitter.
+      - Fokus 70% gerakan kamera (slow zoom in/out, light pan, handheld shake), 20% gerakan karakter (head bob, blinking, slight rotation), 10% efek.
+      - JANGAN gunakan motion capture, lip sync realistis, fluid movement, atau animasi halus gaya Pixar/Disney. Gerakan harus terasa canggung dan tidak sempurna.
+
+      ATURAN PROMPT VIDEO (MINIMAL 120-200 KATA PER PROMPT DALAM BAHASA INGGRIS):
+      Setiap prompt WAJIB mencakup: gerakan kamera, gerakan karakter, gerakan lingkungan, efek cahaya, timing animasi, dan suasana.
+      
+      Gunakan panduan template ini (kembangkan agar spesifik dengan adegannya):
+      "Slow handheld push in camera with subtle vertical shake. The doodle face character performs intentionally stiff movements with slight head jitter and limited arm motion. Eyes blink every few seconds. The character shifts weight awkwardly while maintaining a mostly static pose. Dust particles drift through cinematic lighting. Background elements remain mostly static with subtle ambient movement. Animation uses low frame rate cutout motion inspired by FGtheexplainer and Kecebong Tampan. Movement should feel intentionally awkward and slightly imperfect."
+
+      Data Scenes Input:
+      ${JSON.stringify(scenes.map(s => ({scene: s.scene, imagePrompt: s.prompt})))}`;
+
+      const schema = {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            scene: { type: "STRING" },
+            characterMotion: { type: "STRING" },
+            cameraMotion: { type: "STRING" },
+            effect: { type: "STRING" },
+            prompt: { type: "STRING" }
+          },
+          required: ["scene", "characterMotion", "cameraMotion", "effect", "prompt"]
+        }
+      };
+
+      const systemInstruction = "Anda adalah AI Video Animator ahli yang mendeskripsikan gerakan halus dan pergerakan kamera untuk AI Video Generators.";
+      const result = await callGemini(prompt, systemInstruction, schema);
+      
+      // Merge results
+      const updatedScenes = scenes.map((s, index) => {
+        const vPrompt = result.find(r => r.scene === s.scene) || result[index];
+        return { ...s, videoPrompt: vPrompt };
+      });
+      setScenes(updatedScenes);
+    } catch (error) {
+      showToast(error.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const canProceedToNextStep = () => {
+    switch (currentStep) {
+      case 1: return audience !== null;
+      case 2: return selectedTopic !== null;
+      case 3: return script.trim().length > 0;
+      case 4: return scenes.length > 0 && scenes[0].prompt;
+      case 5: return scenes.length > 0 && scenes[0].videoPrompt;
+      case 6: return true;
+      default: return false;
+    }
+  };
+
+  const getWordCountAnalysis = () => {
+    const words = script.trim().split(/\s+/).length;
+    const durMin = duration / 60;
+    const wpm = words / (durMin || 1);
+    let status = 'good';
+    let message = `${words} kata (~${Math.round(wpm)} WPM). Kecepatan optimal.`;
+    
+    if (audience === 'id') {
+      if (wpm < 130) { status = 'slow'; message = `${words} kata (~${Math.round(wpm)} WPM). Terlalu lambat (Target 130-150 WPM).`; }
+      else if (wpm > 150) { status = 'fast'; message = `${words} kata (~${Math.round(wpm)} WPM). Terlalu cepat (Target 130-150 WPM).`; }
+    } else {
+      if (wpm < 150) { status = 'slow'; message = `${words} kata (~${Math.round(wpm)} WPM). Terlalu lambat (Target 150-170 WPM).`; }
+      else if (wpm > 170) { status = 'fast'; message = `${words} kata (~${Math.round(wpm)} WPM). Terlalu cepat (Target 150-170 WPM).`; }
+    }
+    return { words, wpm: Math.round(wpm), status, message };
+  };
+
+  const stepsList = [
+    { id: 1, title: "Audience", icon: <Globe size={18} /> },
+    { id: 2, title: "Topic", icon: <Sparkles size={18} /> },
+    { id: 3, title: "Script", icon: <FileText size={18} /> },
+    { id: 4, title: "Image Prompt", icon: <ImageIcon size={18} /> },
+    { id: 5, title: "Video Prompt", icon: <Video size={18} /> },
+    { id: 6, title: "Export", icon: <Download size={18} /> },
+  ];
+
+  return (
+    <div className="flex h-screen bg-slate-50 text-slate-800 font-sans overflow-hidden relative">
+      <GlobalStyles />
+      
+      {/* Decorative Background */}
+      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0">
+        <div className="absolute -top-40 -right-40 w-[500px] h-[500px] bg-blue-300 rounded-full mix-blend-multiply filter blur-[100px] opacity-20 animate-blob"></div>
+        <div className="absolute top-40 -left-40 w-[500px] h-[500px] bg-blue-500 rounded-full mix-blend-multiply filter blur-[100px] opacity-10 animate-blob animation-delay-2000"></div>
+      </div>
+
+      {/* Sidebar Desktop */}
+      <div className="hidden lg:flex flex-col w-72 bg-white/70 backdrop-blur-xl border-r border-slate-200 z-10 shadow-[4px_0_24px_rgba(0,0,0,0.02)]">
+        <div className="p-6 border-b border-slate-100/50">
+          <div className="flex items-center gap-3 font-bold text-xl text-slate-900 tracking-tight">
+            <div className="bg-blue-600 p-2 rounded-xl shadow-lg shadow-blue-600/30">
+              <LayoutTemplate size={20} className="text-white" />
+            </div>
+            Dana Santuy
+          </div>
+          <p className="text-xs text-slate-500 mt-2 font-medium">Story Engine v1.0</p>
+        </div>
+        
+        <div className="flex-1 overflow-y-auto p-4 space-y-2">
+          {stepsList.map((step) => (
+            <button
+              key={step.id}
+              onClick={() => step.id < currentStep && setCurrentStep(step.id)}
+              disabled={step.id > currentStep}
+              className={`w-full flex items-center gap-3 p-3 rounded-2xl transition-all text-sm font-medium
+                ${currentStep === step.id ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20' : 
+                  step.id < currentStep ? 'text-slate-700 hover:bg-slate-100 cursor-pointer' : 'text-slate-400 opacity-60 cursor-not-allowed'}
+              `}
+            >
+              <div className={`p-1.5 rounded-lg ${currentStep === step.id ? 'bg-white/20' : step.id < currentStep ? 'bg-green-100 text-green-600' : 'bg-slate-100'}`}>
+                {step.id < currentStep ? <Check size={14} strokeWidth={3}/> : step.icon}
+              </div>
+              {step.title}
+            </button>
+          ))}
+        </div>
+
+        <div className="p-4 border-t border-slate-100/50">
+           <button onClick={resetDraft} className="w-full flex justify-center items-center gap-2 text-xs text-slate-500 hover:text-rose-500 transition-colors p-2 font-medium">
+             <Trash2 size={14}/> Reset Project
+           </button>
+        </div>
+      </div>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col h-full z-10 overflow-hidden relative">
+        
+        {/* Mobile Header */}
+        <div className="lg:hidden flex items-center justify-between bg-white/80 backdrop-blur-md p-4 border-b bor
